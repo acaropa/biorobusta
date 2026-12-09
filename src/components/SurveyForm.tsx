@@ -1,6 +1,7 @@
 import {useId,useRef,useState,type ReactNode} from 'react'
 import {LocateFixed,Save} from 'lucide-react'
 import {ESLABONES,ESLABON_LABEL,TIPOS_CAFE,type Equivalencia,type Estado,type Evaluacion,type Expediente,type Territorio,type TipoCafe} from '../types'
+import {SIN_DETALLE_TERRITORIAL} from '../territorios'
 import {aplicarConversion,costos,cuadre,destinos,validar} from '../validation'
 type Value=string|boolean|number|string[]|null
 type Option=string|readonly [string,string]
@@ -25,8 +26,8 @@ const qs:Record<string,string>={
  mo_normal_familiar:'Normal · familiar',mo_normal_contratada:'Normal · contratada',mo_cosecha_familiar:'Cosecha · familiar',mo_cosecha_contratada:'Cosecha · contratada',jornales_familiares_sin_pago:'Jornales familiares sin pago',
  usa_epp:'¿Utiliza EPP?',capacitado_agroquimicos:'¿Capacitado para aplicar agroquímicos?',tiene_botiquin:'¿Tiene botiquín?',agua_potable_jornada:'¿Tiene agua potable durante la jornada?',accidentes_12m:'¿Hubo accidentes en los últimos 12 meses?',acceso_centro_salud:'¿Tiene acceso a centro de salud?',
 }
-export function SurveyForm({initial,territorios,equivalencias,onSave,onClose}:{initial:Expediente;territorios:Territorio[];equivalencias:Equivalencia[];onSave:(x:Expediente)=>Promise<void>;onClose:()=>void}){
- const [x,set]=useState<Expediente>(structuredClone(initial)),[step,go]=useState(0),[error,setError]=useState(''),[gps,setGps]=useState(''),[saving,setSaving]=useState(false),[changed,setChanged]=useState(false)
+export function SurveyForm({initial,initialSurfaceError,territorios,equivalencias,onSave,onClose}:{initial:Expediente;initialSurfaceError?:string;territorios:Territorio[];equivalencias:Equivalencia[];onSave:(x:Expediente)=>Promise<void>;onClose:()=>void}){
+ const [x,set]=useState<Expediente>(structuredClone(initial)),[step,go]=useState(initialSurfaceError?1:0),[error,setError]=useState(initialSurfaceError??''),[gps,setGps]=useState(''),[saving,setSaving]=useState(false),[changed,setChanged]=useState(false)
  const title=useRef<HTMLHeadingElement>(null)
  const move=(i:number)=>{go(i);setError('');requestAnimationFrame(()=>title.current?.focus())}
  const {productor:p,parcela:h,evaluacion:e}=x
@@ -36,7 +37,24 @@ export function SurveyForm({initial,territorios,equivalencias,onSave,onClose}:{i
  const evalPatch=(patch:Partial<Evaluacion>)=>{setChanged(true);set(old=>({...old,evaluacion:{...old.evaluacion,...patch}}))}
  const ev=(key:keyof Evaluacion,label?:string,kind?:Parameters<typeof Field>[0]['kind'],opts?:Option[],disabled?:boolean)=><Field key={key} label={label??qs[key]??key} val={(e[key]??null) as Value} kind={kind} opts={opts} disabled={disabled} onChange={v=>evalPatch({[key]:v})}/>
  const m=(scope:'productor'|'parcela',key:string,label?:string,kind?:Parameters<typeof Field>[0]['kind'],int?:boolean)=><Field key={key} label={label??qs[key]??key} val={(x[scope] as unknown as Record<string,Value>)[key]??null} kind={kind} integer={int} onChange={v=>master(scope,key,(['codigo_productor','nombre_completo','codigo_parcela','nombre_finca'].includes(key)&&v===null)?'':v)}/>
- const setTerr=(level:'district'|'correg'|'com',v:Value)=>{const s=String(v??'');if(level==='district'){districtSet(s);corregSet('');comSet('')}else if(level==='correg'){corregSet(s);comSet('')}else comSet(s);master('productor','territorio_id',null)}
+ const delDistrito=territorios.filter(t=>t.distrito===district)
+ const delCorregimiento=delDistrito.filter(t=>t.corregimiento===correg)
+ const deLaComunidad=delCorregimiento.filter(t=>t.comunidad===com)
+ const setTerr=(level:'district'|'correg'|'com',v:Value)=>{
+  const s=String(v??'')
+  let id:string|null=null
+  if(level==='district'){districtSet(s);corregSet('');comSet('')}
+  else if(level==='correg'){corregSet(s);comSet('')}
+  else{
+   comSet(s)
+   if(s===SIN_DETALLE_TERRITORIAL)id=delCorregimiento.find(t=>t.comunidad===s&&t.lugar_poblado===s)?.id??null
+  }
+  master('productor','territorio_id',id)
+ }
+ const surface=(key:'superficie_total_finca_ha'|'superficie_total_cafe_ha')=><Field
+  label={qs[key]!} val={h[key]} kind="number" min={1}
+  hint={key==='superficie_total_cafe_ha'?'Si la conoces, debe cubrir al menos 1 ha y no superar la superficie de la finca.':undefined}
+  onChange={v=>master('parcela',key,v)}/>
  const crop=aplicarConversion(e,equivalencias),balance=cuadre(crop)
  const units=equivalencias.filter(q=>q.activo!==false&&q.tipo_cafe===e.tipo_cafe_original).map(q=>q.unidad_nombre)
  const options=u([...units,...(e.unidad_original?[e.unidad_original]:[])])
@@ -73,8 +91,14 @@ export function SurveyForm({initial,territorios,equivalencias,onSave,onClose}:{i
  }
  const section=[
   <><Section title="Identificación">{m('productor','codigo_productor','Código del productor')}{m('productor','nombre_completo','Nombre completo')}{m('productor','telefono','Teléfono')}{m('productor','correo','Correo electrónico')}{m('productor','edad',undefined,'number',true)}{m('productor','anios_cultivando_robusta',undefined,'number',true)}{m('productor','pertenece_organizacion','¿Pertenece a una organización?','bool')}{p.pertenece_organizacion&&m('productor','organizacion_nombre','Nombre de la organización')}{m('productor','dependientes_economicos',undefined,'number',true)}{ev('fecha_levantamiento','Fecha de levantamiento','date')}</Section>
-   <Section title="Territorio"><Field label="Distrito" val={district||null} kind="select" opts={u(territorios.map(t=>t.distrito))} onChange={v=>setTerr('district',v)}/><Field label="Corregimiento" val={correg||null} kind="select" opts={u(territorios.filter(t=>t.distrito===district).map(t=>t.corregimiento))} disabled={!district} onChange={v=>setTerr('correg',v)}/><Field label="Comunidad" val={com||null} kind="select" opts={u(territorios.filter(t=>t.distrito===district&&t.corregimiento===correg).map(t=>t.comunidad))} disabled={!correg} onChange={v=>setTerr('com',v)}/><Field label="Lugar poblado" val={p.territorio_id} kind="select" opts={territorios.filter(t=>t.distrito===district&&t.corregimiento===correg&&t.comunidad===com).map(t=>[t.id,t.lugar_poblado] as const)} disabled={!com} onChange={v=>master('productor','territorio_id',v)}/>{!territorios.length&&<p className="sm:col-span-2 text-amber-800">El coordinador debe cargar el catálogo territorial para validar.</p>}</Section></>,
-  <><Section title="Finca y hectárea testigo">{m('parcela','codigo_parcela','Código de parcela')}{m('parcela','nombre_finca','Nombre de finca')}{m('parcela','superficie_total_finca_ha',undefined,'number')}{m('parcela','superficie_total_cafe_ha',undefined,'number')}<p className="sm:col-span-2 rounded-xl bg-emerald-50 p-3">Área intervenida: <strong>1.00 ha</strong>, separada de la superficie total.</p>{fieldMapped('latitud',-90,90)}{fieldMapped('longitud',-180,180)}<div className="sm:col-span-2"><button className="secondary" type="button" onClick={captureGPS}><LocateFixed size={16}/> Capturar ubicación actual</button> <span aria-live="polite">{gps}</span></div></Section>
+   <Section title="Territorio">
+    <Field label="Distrito" val={district||null} kind="select" opts={u(territorios.map(t=>t.distrito))} disabled={!territorios.length} onChange={v=>setTerr('district',v)}/>
+    <Field label="Corregimiento" val={correg||null} kind="select" opts={u(delDistrito.map(t=>t.corregimiento))} disabled={!district} onChange={v=>setTerr('correg',v)}/>
+    <Field label="Comunidad" val={com||null} kind="select" opts={u(delCorregimiento.map(t=>t.comunidad))} disabled={!correg} onChange={v=>setTerr('com',v)}/>
+    <Field label="Lugar poblado" val={p.territorio_id} kind="select" opts={deLaComunidad.map(t=>[t.id,t.lugar_poblado] as const)} disabled={!com||(com===SIN_DETALLE_TERRITORIAL&&deLaComunidad.length===1&&!!p.territorio_id)} onChange={v=>master('productor','territorio_id',v)}/>
+    {!territorios.length&&<p className="sm:col-span-2 text-amber-800">La coordinación puede habilitar las opciones en Catálogos → Cargar Panamá Oeste.</p>}
+   </Section></>,
+  <><Section title="Finca y hectárea testigo">{m('parcela','codigo_parcela','Código de parcela')}{m('parcela','nombre_finca','Nombre de finca')}{surface('superficie_total_finca_ha')}{surface('superficie_total_cafe_ha')}<p className="sm:col-span-2 rounded-xl bg-emerald-50 p-3">Área intervenida: <strong>1.00 ha</strong>, separada de la superficie total.</p>{fieldMapped('latitud',-90,90)}{fieldMapped('longitud',-180,180)}<div className="sm:col-span-2"><button className="secondary" type="button" onClick={captureGPS}><LocateFixed size={16}/> Capturar ubicación actual</button> <span aria-live="polite">{gps}</span></div></Section>
    <Section title="Siembra y servicios">{m('parcela','distancia_hileras_m',undefined,'number')}{m('parcela','distancia_plantas_m',undefined,'number')}{([['plantas_0_2_anios','Plantas de 0 a 2 años'],['plantas_3_5_anios','Plantas de 3 a 5 años'],['plantas_6_10_anios','Plantas de 6 a 10 años'],['plantas_11_15_anios','Plantas de 11 a 15 años'],['plantas_mas_15_anios','Plantas de más de 15 años']] as const).map(([k,l])=><Field key={k} label={l} val={h[k]} kind="number" integer onChange={v=>master('parcela',k,v??0)}/>)}<p className="sm:col-span-2 rounded-xl bg-emerald-50 p-3">Densidad teórica: <strong>{density?fmt(density)+' plantas/ha':'sin distancias'}</strong>. Declaradas: <strong>{fmt(plants)}</strong>. Mayores de dos años: <strong>{fmt(plants-h.plantas_0_2_anios)}</strong>.</p>{[['agua_potable','Agua potable'],['energia_electrica','Energía eléctrica'],['camino_transitable','Camino transitable']].map(([k,l])=>k&&l&&<Field key={k} label={l} val={h.servicios_basicos[k]??null} kind="bool" onChange={v=>master('parcela','servicios_basicos',{...h.servicios_basicos,[k]:v})}/>)}</Section></>,
   <Section title="Manejo agronómico y ambiental">{ev('rango_sombra','Rango de sombra','select',['0%','1-25%','26-50%','51-75%','76-100%',['no_sabe','No sabe']])}{ev('especies_sombra','Especies de sombra','list')}{ev('tipo_abono','Tipo de abono','select',[['ninguno','Ninguno'],['organico','Orgánico'],['quimico','Químico'],['ambos','Ambos']])}
    {(e.tipo_abono==='organico'||e.tipo_abono==='ambos')&&<Field label="Abonos orgánicos" val={e.detalle_abonos?.organicos??null} onChange={v=>evalPatch({detalle_abonos:{...e.detalle_abonos,organicos:String(v??'')}})}/>}

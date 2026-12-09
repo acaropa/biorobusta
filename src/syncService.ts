@@ -1,9 +1,10 @@
 import {openDB,type DBSchema} from 'idb'
 import {db} from './supabaseClient'
+import {basePanamaOesteFaltante,idTerritorioBase} from './territorios'
 import {type Bitacora,type DatosProyecto,type Equivalencia,type Eslabon,type Evaluacion,type Expediente,type Parcela,type Productor,type ResumenPublico,type Rol,type Territorio} from './types'
 
 interface Evidence{parcelaId:string;eslabon:Eslabon;observacion:string;foto:Blob;extension:string}
-type Task={id:string;uid:string;created:number;error?:string;blocked?:boolean;data:({kind:'survey';value:Expediente}|{kind:'chain';value:Evidence})}
+type Task={id:string;uid:string;created:number;error?:string;blocked?:boolean;data:({kind:'survey';value:Expediente;productorEnviado?:Productor}|{kind:'chain';value:Evidence})}
 interface FieldDB extends DBSchema{
  queue:{key:string;value:Task;indexes:{uid:string}}
  cache:{key:string;value:DatosProyecto}
@@ -15,6 +16,8 @@ const errorText=(e:unknown)=>typeof e==='object'&&e&&'message' in e?String(e.mes
 const code=(e:unknown)=>typeof e==='object'&&e&&'code' in e?String(e.code):''
 const blocked=(e:unknown)=>['40001','23502','23505','23514','23503','42501','22023','P0001'].includes(code(e))
 const failure=(message:string,c='40001')=>Object.assign(new Error(message),{code:c})
+export const rechazoSuperficieCafe=(error?:string)=>error?.includes('parcelas_biorural_superficie_total_cafe_ha_check')??false
+export const mensajeSuperficieCafe='Supabase rechazó la superficie total de café. Revisa las hectáreas de café y de finca en la copia local y vuelve a guardar.'
 export async function getQueue(uid:string){return (await (await field()).getAllFromIndex('queue','uid',uid)).sort((a,b)=>a.created-b.created)}
 export async function getCached(uid:string){return (await field()).get('cache',uid)}
 export async function getCachedRole(uid:string){return (await field()).get('roles',uid)}
@@ -34,6 +37,14 @@ async function all<T>(name:string){
   if(r.error)throw r.error;rows.push(...r.data as T[]);if(r.data.length<500)return rows
  }
 }
+export async function cargarPanamaOeste(){
+ const faltantes=basePanamaOesteFaltante(await all<Territorio>('catalogos_territorio'))
+ if(!faltantes.length)return false
+ const rows=await Promise.all(faltantes.map(async t=>({...t,id:await idTerritorioBase(t)})))
+ const r=await db().from('catalogos_territorio').upsert(rows,{onConflict:'id',ignoreDuplicates:true})
+ if(r.error)throw r.error
+ return true
+}
 export async function fetchData(uid:string){
  const [productores,parcelas,evaluaciones,territorios,equivalencias,bitacora]=await Promise.all([
  all<Productor>('productores'),all<Parcela>('parcelas_biorural'),all<Evaluacion>('evaluaciones_parcela'),
@@ -48,7 +59,11 @@ export async function fetchPublic(){
 export async function queueSurvey(uid:string,entry:Expediente){
  const local=await field()
  const id=uid+':survey:'+entry.evaluacion.id,previous=await local.get('queue',id)
- await local.put('queue',{id,uid,created:previous?.created??Date.now(),data:{kind:'survey',value:structuredClone({...entry,actualizarMaestro:entry.actualizarMaestro||(previous?.data.kind==='survey'&&previous.data.value.actualizarMaestro)})}})
+ const survey=previous?.data.kind==='survey'?previous.data:undefined
+ const productorEnviado=survey&&rechazoSuperficieCafe(previous?.error)?survey.value.productor:survey?.productorEnviado
+ await local.put('queue',{id,uid,created:previous?.created??Date.now(),data:structuredClone({
+  kind:'survey',value:{...entry,actualizarMaestro:entry.actualizarMaestro||!!survey?.value.actualizarMaestro},productorEnviado,
+ })})
  report()
 }
 export async function queueEvidence(uid:string,value:Evidence){
@@ -66,24 +81,29 @@ function normalized(v:unknown):unknown{
  return v
 }
 const equal=(a:unknown,b:unknown)=>JSON.stringify(normalized(a))===JSON.stringify(normalized(b))
-async function writeMaster(table:string,value:Productor|Parcela){
- const payload=strip(value,'id','created_at','updated_at','plantas_productivas_total','eslabon_actual')
+const masterPayload=(value:Productor|Parcela)=>strip(value,'id','created_at','updated_at','plantas_productivas_total','eslabon_actual')
+const matchesPayload=(row:Record<string,unknown>,payload:Record<string,unknown>)=>Object.keys(payload).every(k=>equal(row[k],payload[k]))
+async function writeMaster(table:string,value:Productor|Parcela,alreadySent?:Productor){
+ const payload=masterPayload(value)
  const found=await db().from(table).select('*').eq('id',value.id).maybeSingle()
  if(found.error)throw found.error
  if(!found.data){
   const create=await db().from(table).insert({id:value.id,...payload})
   if(create.error)throw create.error;return
  }
- if(Object.keys(payload).every(k=>equal(found.data[k],payload[k])))return
- if(!value.updated_at||found.data.updated_at!==value.updated_at)throw failure('El expediente cambió en otro dispositivo. Abre la versión actual y revisa las diferencias.')
- const update=await db().from(table).update(payload).eq('id',value.id).eq('updated_at',value.updated_at).select('id')
+ if(matchesPayload(found.data,payload))return
+ // A rejected parcel can leave the producer written. Only reuse that revision if its fields still match what we sent.
+ const matchesPrior=alreadySent?.id===value.id&&matchesPayload(found.data,masterPayload(alreadySent))
+ const version=matchesPrior?found.data.updated_at:value.updated_at
+ if(!version||found.data.updated_at!==version)throw failure('El expediente cambió en otro dispositivo. Abre la versión actual y revisa las diferencias.')
+ const update=await db().from(table).update(payload).eq('id',value.id).eq('updated_at',version).select('id')
  if(update.error)throw update.error
  if(!update.data.length)throw failure('Otro usuario actualizó el expediente mientras se guardaba.')
 }
 async function pushTask(task:Task){
  if(task.data.kind==='survey'){
   const {productor,parcela,evaluacion,actualizarMaestro}=task.data.value
-  if(actualizarMaestro){await writeMaster('productores',productor);await writeMaster('parcelas_biorural',parcela)}
+  if(actualizarMaestro){await writeMaster('productores',productor,task.data.productorEnviado);await writeMaster('parcelas_biorural',parcela)}
   const payload=strip(evaluacion,'id','revision','updated_at','actualizado_por','factor_a_quintales','created_at','solicitud_hash','cosecha_normalizada_qq')
   const r=await db().rpc('guardar_evaluacion',{p_id:evaluacion.id,p_revision:evaluacion.revision,p_evaluacion:payload})
   if(r.error)throw r.error

@@ -24,6 +24,10 @@ export function validar(x:Expediente,catalogo:Equivalencia[]):{paso:number;error
  if(!/^[A-Z0-9][A-Z0-9_-]{1,49}$/.test(h.codigo_parcela))return {paso:1,error:'Usa un código de parcela como PAR-001.'}
  if(!h.codigo_parcela.trim()||!h.nombre_finca.trim())return {paso:1,error:'Completa el código de parcela y el nombre de la finca.'}
  if(h.area_intervenida_ha!==1)return {paso:1,error:'Esta encuesta corresponde a exactamente 1.00 ha testigo.'}
+ const {superficie_total_finca_ha:finca,superficie_total_cafe_ha:cafe}=h
+ if(finca!==null&&(!Number.isFinite(finca)||finca<h.area_intervenida_ha))return {paso:1,error:'La superficie total de la finca debe cubrir al menos la hectárea testigo (1 ha).'}
+ if(cafe!==null&&(!Number.isFinite(cafe)||cafe<h.area_intervenida_ha))return {paso:1,error:'La superficie total de café debe cubrir al menos la hectárea testigo (1 ha).'}
+ if(finca!==null&&cafe!==null&&cafe>finca)return {paso:1,error:'La superficie total de café no puede superar la superficie total de la finca.'}
  for(const [v,min,max] of [[h.latitud,-90,90],[h.longitud,-180,180]] as const)if(v!==null&&(!Number.isFinite(v)||v<min||v>max))return {paso:1,error:'Las coordenadas no son válidas.'}
  if((h.latitud===null)!==(h.longitud===null))return {paso:1,error:'Completa la latitud y la longitud juntas, o deja ambas vacías.'}
  const numbers=(o:object)=>Object.values(o).filter(v=>typeof v==='number') as number[]

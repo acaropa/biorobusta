@@ -28,3 +28,18 @@ test('observación necesita nota y solo se acepta una hectárea',()=>{
  f.evaluacion.nota_auditoria='Revisar peso';expect(validar(f,approvals)).toBeNull()
  f.parcela.area_intervenida_ha=2;expect(validar(f,approvals)?.paso).toBe(1)
 })
+
+test('valida las superficies declaradas en Finca y hectárea testigo, incluso en borrador',()=>{
+ const f=expediente()
+ f.evaluacion.estado_validacion='borrador'
+ expect(validar(f,approvals)).toBeNull()
+ f.parcela.superficie_total_finca_ha=0.8
+ expect(validar(f,approvals)).toMatchObject({paso:1,error:expect.stringContaining('superficie total de la finca')})
+ f.parcela.superficie_total_finca_ha=2
+ f.parcela.superficie_total_cafe_ha=0
+ expect(validar(f,approvals)).toMatchObject({paso:1,error:expect.stringContaining('superficie total de café')})
+ f.parcela.superficie_total_cafe_ha=2.5
+ expect(validar(f,approvals)).toMatchObject({paso:1,error:expect.stringContaining('no puede superar')})
+ f.parcela.superficie_total_cafe_ha=2
+ expect(validar(f,approvals)).toBeNull()
+})

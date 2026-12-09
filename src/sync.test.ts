@@ -1,10 +1,9 @@
 import 'fake-indexeddb/auto'
 import {test,expect,vi} from 'vitest'
-import type {Territorio} from './types'
 const constraint='parcelas_biorural_superficie_total_cafe_ha_check'
 const fixture=vi.hoisted(()=>({
  user:'owner',online:true,result:{error:null as null|{code:string;message:string}},calls:[] as string[],
- rows:new Map<string,Record<string,unknown>>(),territorios:[] as Territorio[],
+ rows:new Map<string,Record<string,unknown>>(),
 }))
 vi.mock('./supabaseClient',()=>({db:()=>({
  auth:{getSession:async()=>({data:{session:{user:{id:fixture.user}}},error:null})},
@@ -12,7 +11,6 @@ vi.mock('./supabaseClient',()=>({db:()=>({
  from:(table:string)=>({
   select:()=>({
    eq:(_key:string,id:string)=>({maybeSingle:async()=>({data:fixture.rows.get(id)??null,error:null})}),
-   order:()=>({range:async()=>({data:fixture.territorios,error:null})}),
   }),
   insert:async(row:Record<string,unknown>&{id:string})=>{
    if(table==='parcelas_biorural'&&Number(row.superficie_total_cafe_ha)>Number(row.superficie_total_finca_ha)){
@@ -28,15 +26,11 @@ vi.mock('./supabaseClient',()=>({db:()=>({
     return {data:[{id}],error:null}
    }})}),
   }),
-  upsert:async(rows:Territorio[])=>{
-   fixture.territorios.push(...rows.filter(row=>!fixture.territorios.some(t=>t.id===row.id)))
-   return {error:null}
-  },
  }),
 })}))
 vi.stubGlobal('window',new EventTarget())
 vi.stubGlobal('navigator',{get onLine(){return fixture.online}})
-import {cargarPanamaOeste,getQueue,queueSurvey,sync,removePending} from './syncService'
+import {getQueue,queueSurvey,sync,removePending} from './syncService'
 import {nuevo} from './validation'
 test('desconectado conserva borrador, otro usuario no lo envía y la reconexión lo vacía una vez',async()=>{
  const record=nuevo();record.actualizarMaestro=false
@@ -81,15 +75,4 @@ test.each([false,true])('reintenta una parcela rechazada y conserva cambios remo
   expect(fixture.calls).toContain(record.evaluacion.id)
   expect(await getQueue('owner')).toHaveLength(0)
  }
-})
-
-test('carga los cinco distritos, reconoce el catálogo existente y tolera cargas simultáneas',async()=>{
- const existente={id:'local',distrito:'Arraijan',corregimiento:'Arraiján (cabecera)',comunidad:'Comunidad local',lugar_poblado:'Lugar local'}
- fixture.territorios=[existente]
- await Promise.all([cargarPanamaOeste(),cargarPanamaOeste()])
- expect(fixture.territorios).toHaveLength(59)
- expect(new Set(fixture.territorios.map(t=>t.distrito))).toEqual(new Set(['Arraijan','Capira','Chame','La Chorrera','San Carlos']))
- expect(fixture.territorios).toContainEqual(existente)
- expect(fixture.territorios).toContainEqual(expect.objectContaining({distrito:'Capira',corregimiento:'El Cacao',comunidad:'Sin especificar',lugar_poblado:'Sin especificar'}))
- expect(await cargarPanamaOeste()).toBe(false)
 })

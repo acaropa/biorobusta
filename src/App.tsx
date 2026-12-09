@@ -8,11 +8,17 @@ import {Modal} from './components/ui'
 import {BrandHeader} from './components/BrandHeader'
 import {ESLABONES,ESLABON_LABEL,TIPOS_CAFE,VACIO,type DatosProyecto,type Eslabon,type Expediente,type Parcela,type ResumenPublico,type Rol,type TipoEvaluacion} from './types'
 import {db,supabase} from './supabaseClient'
-import {cargarPanamaOeste,fetchData,fetchPublic,getCached,getCachedRole,getQueue,getRole,mensajeSuperficieCafe,mergePending,queueEvidence,queueSurvey,rechazoSuperficieCafe,removePending,sync} from './syncService'
-import {basePanamaOesteFaltante} from './territorios'
+import {fetchData,fetchPublic,getCached,getCachedRole,getQueue,getRole,mensajeSuperficieCafe,mergePending,queueEvidence,queueSurvey,rechazoSuperficieCafe,removePending,sync} from './syncService'
 import {nuevo} from './validation'
 const message=(e:unknown)=>typeof e==='object'&&e&&'message'in e?String(e.message):'No se pudo completar la operación.'
 type Pending=Awaited<ReturnType<typeof getQueue>>
+function mensajePendiente(item:Pending[number]){
+ if(item.data.kind!=='survey')return item.error
+ if(rechazoSuperficieCafe(item.error))return 'Revisa la superficie de café en la copia local.'
+ if(/^(El expediente cambió|Otro usuario actualizó)/.test(item.error??''))return item.error
+ if(item.blocked)return 'El registro sigue guardado en este dispositivo. Abre la copia local para revisarlo.'
+ return 'No se pudo completar el envío. El registro sigue guardado y se reintentará al sincronizar.'
+}
 const publicRoute=location.pathname.replace(/\/+$/,'')==='/publico'
 function Shell({children,context}:{children:React.ReactNode;context?:string}){return <div className="brand-layout"><BrandHeader context={context}/><main className="shell py-5">{children}</main></div>}
 function OpenDashboard(){
@@ -41,14 +47,6 @@ function Advancement({parcela,start,onClose,onSave}:{parcela:Parcela;start:Eslab
 function Catalogs({data,reload,onClose}:{data:DatosProyecto;reload:()=>Promise<void>;onClose:()=>void}){
  const [error,setError]=useState(''),[status,setStatus]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState<string>('')
  const eq=data.equivalencias.find(x=>x.id===selected)
- async function loadBase(){
-  setError('');setStatus('');setBusy(true)
-  try{
-   const added=await cargarPanamaOeste()
-   await reload()
-   setStatus(added?'Catálogo básico de Panamá Oeste cargado.':'El catálogo básico de Panamá Oeste ya está cargado.')
-  }catch(e){setError(message(e))}finally{setBusy(false)}
- }
  async function send(e:FormEvent<HTMLFormElement>,type:'territorio'|'equivalencia'){
   e.preventDefault();setError('');setStatus('');setBusy(true);const form=e.currentTarget,f=new FormData(form)
   try{
@@ -60,10 +58,6 @@ function Catalogs({data,reload,onClose}:{data:DatosProyecto;reload:()=>Promise<v
   }catch(e){setError(message(e))}finally{setBusy(false)}
  }
  return <Modal title="Catálogos de coordinación" onClose={onClose}><p className="mb-3">Agrega únicamente territorios y factores aprobados por el proyecto.</p>
- {basePanamaOesteFaltante(data.territorios).length>0&&<div className="mb-4">
-  <button type="button" className="secondary" disabled={busy} onClick={()=>void loadBase()}>Cargar Panamá Oeste</button>
-  <p className="mt-1 text-sm">Agrega los distritos y corregimientos faltantes. Puedes completar la comunidad y el lugar poblado al agregar un territorio.</p>
- </div>}
  <form onSubmit={e=>void send(e,'territorio')} className="my-4 grid gap-2"><h3 className="font-bold">Agregar territorio</h3>{[['distrito','Distrito'],['corregimiento','Corregimiento'],['comunidad','Comunidad'],['lugar_poblado','Lugar poblado']].map(([k,v])=><label key={k}>{v}<input className="input" name={k} required maxLength={120}/></label>)}<button className="button" disabled={busy}>Guardar territorio</button></form>
  <label className="block border-t border-emerald-100 pt-4">Equivalencias existentes<select className="input" value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Nueva equivalencia</option>{data.equivalencias.map(x=><option key={x.id} value={x.id}>{x.tipo_cafe} · {x.unidad_nombre} · {x.factor_a_quintales} qq</option>)}</select></label>
  <form key={selected} onSubmit={e=>void send(e,'equivalencia')} className="my-4 grid gap-2"><label>Unidad<input className="input" name="unidad_nombre" defaultValue={eq?.unidad_nombre} required maxLength={80}/></label><label>Estado del café<select className="input" name="tipo_cafe" defaultValue={eq?.tipo_cafe}>{TIPOS_CAFE.map(v=><option key={v}>{v}</option>)}</select></label><label>Factor en quintales<input className="input" name="factor_a_quintales" type="number" min={0.000000001} step="any" defaultValue={eq?.factor_a_quintales} required/></label><label>Fuente o medición<input className="input" name="fuente" defaultValue={eq?.fuente} required maxLength={600}/></label><button className="button" disabled={busy}>{eq?'Actualizar equivalencia':'Agregar equivalencia'}</button></form>{error&&<p className="error" role="alert">{error}</p>}{status&&<p role="status">{status}</p>}</Modal>
@@ -104,7 +98,7 @@ function Team({uid,onLocalLogout}:{uid:string;onLocalLogout:()=>void}){
  {error&&<p className="error mb-3" role="alert">{error}</p>}{notice&&<p className="tag mb-3" role="status">{notice}</p>}
  {role===undefined?<p className="panel">Comprobando permisos…</p>:role===null?<p className="panel">{online?'La cuenta no está habilitada para el proyecto.': 'Inicia sesión con conexión en este dispositivo antes de usarlo en campo.'}</p>:
  <>
- {pending.some(t=>t.error)&&<section className="panel mb-4"><h2 className="font-bold">Cambios aún no enviados</h2>{pending.filter(t=>t.error).map(t=><div key={t.id} className="mt-2 grid min-w-0 gap-1 border-t pt-2"><div className="wrap-anywhere">{t.data.kind==='survey'?t.data.value.productor.codigo_productor:'Evidencia de eslabón'} · {rechazoSuperficieCafe(t.error)?mensajeSuperficieCafe:t.error}</div><div className="flex flex-wrap gap-2">{t.data.kind==='survey'&&<button className="secondary" onClick={()=>{const x=t.data.kind==='survey'?t.data.value:null;if(!x)return;const remote=data.evaluaciones.find(e=>e.parcela_id===x.parcela.id&&e.tipo_evaluacion===x.evaluacion.tipo_evaluacion);if(remote){setNotice('Se abrió la copia local con la revisión original. Si existe conflicto, conserva los datos que necesites y reabre la versión del tablero antes de reemplazarla.')}setForm(x)}}>Abrir copia local</button>}<button className="secondary" onClick={()=>{if(window.confirm('¿Descartar el cambio pendiente de este dispositivo?'))void removePending(uid,t.id)}}>Descartar</button></div></div>)}</section>}
+ {pending.some(t=>t.error)&&<section className="panel mb-4"><h2 className="font-bold">Cambios aún no enviados</h2>{pending.filter(t=>t.error).map(t=><div key={t.id} className="mt-2 grid min-w-0 gap-1 border-t pt-2"><div className="wrap-anywhere">{t.data.kind==='survey'?t.data.value.productor.codigo_productor:'Evidencia de eslabón'} · {mensajePendiente(t)}</div><div className="flex flex-wrap gap-2">{t.data.kind==='survey'&&<button className="secondary" onClick={()=>{const x=t.data.kind==='survey'?t.data.value:null;if(!x)return;const remote=data.evaluaciones.find(e=>e.parcela_id===x.parcela.id&&e.tipo_evaluacion===x.evaluacion.tipo_evaluacion);if(remote){setNotice('Se abrió la copia local con la revisión original. Si existe conflicto, conserva los datos que necesites y reabre la versión del tablero antes de reemplazarla.')}setForm(x)}}>Abrir copia local</button>}<button className="secondary" onClick={()=>{if(window.confirm('¿Descartar el cambio pendiente de este dispositivo?'))void removePending(uid,t.id)}}>Descartar</button></div></div>)}</section>}
  {form?<SurveyForm key={form.evaluacion.id} initial={form} initialSurfaceError={rechazoSuperficieCafe(formError)?mensajeSuperficieCafe:undefined} territorios={combined.territorios.filter(t=>t.activo!==false||t.id===form.productor.territorio_id)} equivalencias={combined.equivalencias} onClose={()=>setForm(null)} onSave={save}/>:
  <Dashboard datos={combined} onNew={()=>setForm(nuevo())} onEdit={(n:Parcela,t:TipoEvaluacion)=>{const local=pending.find(q=>!q.blocked&&q.data.kind==='survey'&&q.data.value.parcela.id===n.id&&q.data.value.evaluacion.tipo_evaluacion===t);if(local?.data.kind==='survey'){setForm(local.data.value);return}const p=combined.productores.find(p=>p.id===n.productor_id),s=combined.evaluaciones.find(x=>x.parcela_id===n.id&&x.tipo_evaluacion===t);if(p)setForm(nuevo(p,n,t,s))}} onPromote={(parcela,stage)=>setPromotion({parcela,stage})}/>}
  {promotion&&<Advancement parcela={promotion.parcela} start={promotion.stage} onClose={()=>setPromotion(null)} onSave={async v=>{await queueEvidence(uid,v);setNotice('Evidencia guardada en el dispositivo. Se sincronizará al conectar.');void sync(uid).catch(e=>setError(message(e)))}}/>}

@@ -16,32 +16,54 @@ export function aplicarConversion(e:Evaluacion,catalogo:Equivalencia[]){
  const k=t==='cereza'?'cosecha_cereza_qq':t==='pergamino'?'cosecha_pergamino_qq':t==='oro'?'cosecha_oro_qq':'cosecha_tostado_qq'
  return {...e,factor_a_quintales:Number(factor),...(k?{[k]:qq}:{})}
 }
-export function validar(x:Expediente,catalogo:Equivalencia[]):{paso:number;error:string}|null{
+type CampoEncuesta=keyof Productor|keyof Parcela|keyof Evaluacion|typeof costos[number]
+export type ErrorEncuesta={paso:number;error:string;campo?:CampoEncuesta}
+
+export function validar(x:Expediente,catalogo:Equivalencia[]):ErrorEncuesta|null{
  const {productor:p,parcela:h,evaluacion:e}=x
- if(!p.codigo_productor.trim()||!p.nombre_completo.trim())return {paso:0,error:'Completa el código y nombre del productor.'}
- if(p.correo&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.correo))return {paso:0,error:'Revisa el correo electrónico.'}
- if(!/^[A-Z0-9][A-Z0-9_-]{1,39}$/.test(p.codigo_productor))return {paso:0,error:'Usa un código de productor como BIO-001 (mayúsculas, números, guion o guion bajo).'}
- if(!/^[A-Z0-9][A-Z0-9_-]{1,49}$/.test(h.codigo_parcela))return {paso:1,error:'Usa un código de parcela como PAR-001.'}
- if(!h.codigo_parcela.trim()||!h.nombre_finca.trim())return {paso:1,error:'Completa el código de parcela y el nombre de la finca.'}
- if(h.area_intervenida_ha!==1)return {paso:1,error:'Esta encuesta corresponde a exactamente 1.00 ha testigo.'}
+ if(!p.codigo_productor.trim())return {paso:0,campo:'codigo_productor',error:'Escribe el código del productor.'}
+ if(!p.nombre_completo.trim())return {paso:0,campo:'nombre_completo',error:'Escribe el nombre del productor.'}
+ if(p.correo&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.correo))return {paso:0,campo:'correo',error:'Revisa el correo electrónico.'}
+ if(!/^[A-Z0-9][A-Z0-9_-]{1,39}$/.test(p.codigo_productor))return {paso:0,campo:'codigo_productor',error:'Usa un código como BIO-001. Se admiten letras, números, guiones y guiones bajos.'}
+ if(!/^[A-Z0-9][A-Z0-9_-]{1,49}$/.test(h.codigo_parcela))return {paso:1,campo:'codigo_parcela',error:'Escribe un código de parcela como PAR-001.'}
+ if(!h.nombre_finca.trim())return {paso:1,campo:'nombre_finca',error:'Escribe el nombre de la finca.'}
+ if(h.area_intervenida_ha!==1)return {paso:1,campo:'area_intervenida_ha',error:'Esta encuesta corresponde a exactamente 1.00 ha testigo.'}
  const {superficie_total_finca_ha:finca,superficie_total_cafe_ha:cafe}=h
- if(finca!==null&&(!Number.isFinite(finca)||finca<h.area_intervenida_ha))return {paso:1,error:'La superficie total de la finca debe cubrir al menos la hectárea testigo (1 ha).'}
- if(cafe!==null&&(!Number.isFinite(cafe)||cafe<h.area_intervenida_ha))return {paso:1,error:'La superficie total de café debe cubrir al menos la hectárea testigo (1 ha).'}
- if(finca!==null&&cafe!==null&&cafe>finca)return {paso:1,error:'La superficie total de café no puede superar la superficie total de la finca.'}
- for(const [v,min,max] of [[h.latitud,-90,90],[h.longitud,-180,180]] as const)if(v!==null&&(!Number.isFinite(v)||v<min||v>max))return {paso:1,error:'Las coordenadas no son válidas.'}
- if((h.latitud===null)!==(h.longitud===null))return {paso:1,error:'Completa la latitud y la longitud juntas, o deja ambas vacías.'}
- const numbers=(o:object)=>Object.values(o).filter(v=>typeof v==='number') as number[]
- if([...numbers(p),...numbers({...h,latitud:null,longitud:null}),...numbers(e),...numbers(e.costos_desglose)].some(v=>!Number.isFinite(v)||v<0))return {paso:0,error:'Revisa los valores numéricos: no pueden ser negativos.'}
- if(e.estado_validacion==='observado'&&!e.nota_auditoria?.trim())return {paso:6,error:'Explica qué se debe corregir en la nota de auditoría.'}
+ if(finca!==null&&(!Number.isFinite(finca)||finca<h.area_intervenida_ha))return {paso:1,campo:'superficie_total_finca_ha',error:'La superficie total de la finca debe cubrir al menos la hectárea testigo (1 ha).'}
+ if(cafe!==null&&(!Number.isFinite(cafe)||cafe<h.area_intervenida_ha))return {paso:1,campo:'superficie_total_cafe_ha',error:'La superficie total de café debe cubrir al menos la hectárea testigo (1 ha).'}
+ if(finca!==null&&cafe!==null&&cafe>finca)return {paso:1,campo:'superficie_total_cafe_ha',error:'La superficie total de café no puede superar la superficie total de la finca.'}
+ for(const [campo,min,max] of [['latitud',-90,90],['longitud',-180,180]] as const){
+  const v=h[campo]
+  if(v!==null&&(!Number.isFinite(v)||v<min||v>max))return {paso:1,campo,error:`Escribe un valor entre ${min} y ${max}.`}
+ }
+ if((h.latitud===null)!==(h.longitud===null))return {paso:1,campo:h.latitud===null?'latitud':'longitud',error:'Completa ambas coordenadas o déjalas vacías.'}
+ const cosecha=['cantidad_original','factor_a_quintales','cafe_comprado_terceros_qq',...destinos]
+ const invalidNumber=(values:object,paso:number):ErrorEncuesta|null=>{
+  const invalid=Object.entries(values).find(([,v])=>typeof v==='number'&&(!Number.isFinite(v)||v<0))
+  if(!invalid)return null
+  const campo=invalid[0] as CampoEncuesta
+  if(campo==='plantas_productivas_total'||campo==='revision'||campo==='costo_monetario_total')return {paso,error:'Revisa los valores de esta sección. Hay un total o dato guardado fuera de rango.'}
+  if(campo==='factor_a_quintales')return {paso:4,campo:'unidad_original',error:'Revisa la equivalencia de esta unidad.'}
+  return {paso:paso===5&&(cosecha.includes(campo)||campo.startsWith('cosecha_'))?4:paso,campo,error:'Escribe un número mayor o igual que cero.'}
+ }
+ const numeric=invalidNumber(p,0)??invalidNumber({...h,latitud:null,longitud:null},1)??invalidNumber(e,5)??invalidNumber(e.costos_desglose,5)
+ if(numeric)return numeric
+ if(e.estado_validacion==='observado'&&!e.nota_auditoria?.trim())return {paso:6,campo:'nota_auditoria',error:'Explica qué se debe corregir en la nota de auditoría.'}
  if(e.unidad_original!==null||e.cantidad_original!==null||e.tipo_cafe_original!==null){
-  if(e.unidad_original===null||e.cantidad_original===null||e.tipo_cafe_original===null||!aplicarConversion(e,catalogo).factor_a_quintales)return {paso:4,error:'La declaración original debe indicar tipo, unidad y cantidad con una equivalencia aprobada.'}
+  if(e.tipo_cafe_original===null)return {paso:4,campo:'tipo_cafe_original',error:'Selecciona el estado del café.'}
+  if(e.unidad_original===null)return {paso:4,campo:'unidad_original',error:'Selecciona la unidad original.'}
+  if(e.cantidad_original===null)return {paso:4,campo:'cantidad_original',error:'Escribe la cantidad original.'}
+  if(!aplicarConversion(e,catalogo).factor_a_quintales)return {paso:4,campo:'unidad_original',error:'Selecciona una unidad con equivalencia aprobada.'}
  }
  if(e.estado_validacion!=='validado')return null
- if(!p.territorio_id)return {paso:0,error:'Selecciona un territorio del catálogo.'}
- if(!e.fecha_levantamiento)return {paso:0,error:'Indica la fecha de levantamiento.'}
+ if(!p.territorio_id)return {paso:0,campo:'territorio_id',error:'Selecciona un territorio del catálogo.'}
+ if(!e.fecha_levantamiento)return {paso:0,campo:'fecha_levantamiento',error:'Indica la fecha de levantamiento.'}
+ const destinoPendiente=destinos.find(k=>e[k]===null)
+ if(destinoPendiente)return {paso:4,campo:destinoPendiente,error:'Indica la cantidad de este destino. Escribe 0 si no aplica.'}
  const c=cuadre(e)
- if(!c.completo||!c.balance)return {paso:4,error:'Completa los cinco destinos (0 si no aplica) y hazlos cuadrar con la cosecha propia en cereza: tolerancia máxima de 0.01 qq.'}
- if(!e.eslabon_actual)return {paso:6,error:'Selecciona el eslabón de la evaluación.'}
+ if(c.total===null)return {paso:4,campo:'cosecha_cereza_qq',error:'Indica el total de la cosecha propia en cereza.'}
+ if(!c.balance)return {paso:4,campo:destinos[0],error:'La suma de los cinco destinos debe cuadrar con la cosecha propia en cereza (tolerancia de 0.01 qq).'}
+ if(!e.eslabon_actual)return {paso:6,campo:'eslabon_actual',error:'Selecciona el eslabón de la evaluación.'}
  return null
 }
 export function nuevo(productor?:Productor,parcela?:Parcela,tipo:TipoEvaluacion='inicial',evaluacion?:Evaluacion):Expediente{

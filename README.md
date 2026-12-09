@@ -25,6 +25,8 @@ vite.config.ts                    React/Vite, Tailwind y service worker
 React + TypeScript, Tailwind, primitivas Radix, Lucide y Recharts. Supabase para Auth, PostgreSQL, Storage y Realtime; IndexedDB para capturas locales.
 
 ## Conectar y ejecutar
+Para cargar Panamá Oeste, ejecuta [`supabase/panama-oeste.sql`](supabase/panama-oeste.sql) en el **SQL Editor** del proyecto Supabase, después de crear `public.catalogos_territorio`. Agrega los distritos y corregimientos faltantes y conserva las localidades ya registradas. La coordinación puede agregar comunidades y lugares poblados específicos desde Catálogos.
+
 Requiere Node.js 22.12+ (verificado con Node 24). Crea un proyecto de **pruebas** de Supabase, aplica el archivo SQL de `supabase/migrations` en SQL Editor o como migración, crea/invita las cuentas y registra sus UUID en `public.proyecto_usuarios` como `coordinador` o `tecnico` (ver guía SQL). Deshabilita altas públicas si el proyecto no las necesita; la autenticación por sí sola no concede acceso a los datos. El coordinador debe registrar la jerarquía territorial y las equivalencias medidas y aprobadas. El único factor precargado es quintal a quintal (×1), por estado del café. No se inventan pesos para lata, saco ni balde.
 
 ```sh
